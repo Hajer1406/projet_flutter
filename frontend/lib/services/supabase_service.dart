@@ -1980,11 +1980,13 @@ class SupabaseService {
     final pendingDirector = _claims.where((c) => c.status == 'PENDING_DIRECTOR').length;
     final totalPending = _claims.where((c) => c.status.startsWith('PENDING')).length;
 
+    final weekSessions = await getTimetableSessions(role: 'director', userId: 1);
+
     return DirectorStatsModel(
       globalAttendanceRate: double.parse(computedRate.toStringAsFixed(1)),
       totalStudents: studentsCount > 0 ? studentsCount : 38,
       totalTeachers: teachersCount > 0 ? teachersCount : 12,
-      totalSessionsThisWeek: _sessions.length * 6,
+      totalSessionsThisWeek: weekSessions.length,
       pendingClaimsCount: totalPending,
       claimsPendingDirector: pendingDirector,
       atRiskStudents: [
@@ -2021,45 +2023,15 @@ class SupabaseService {
   }
 
   Future<Map<String, dynamic>> getTeacherStats(int teacherId) async {
+    final sessions = await getTimetableSessions(role: 'teacher', userId: teacherId, weekOffset: 0);
     final claims = await getClaims(teacherId: teacherId);
-    final pendingClaims = claims.where((c) => c.status == 'PENDING_TEACHER').length;
-
-    final client = SupabaseConfig.client;
-    if (client != null) {
-      try {
-        final String? uid = currentUser?.supabaseUid ?? client.auth.currentUser?.id;
-        if (uid != null && uid.isNotEmpty) {
-          final rows = await client
-              .from('sessions')
-              .select('id, status, is_call_done, is_locked')
-              .eq('teacher_id', uid);
-          if (rows.isNotEmpty) {
-            final total = rows.length;
-            final validated = rows.where((r) =>
-                r['is_locked'] == true ||
-                r['is_call_done'] == true ||
-                r['status'] == 'closed').length;
-            return {
-              'total_sessions': total,
-              'validated_sessions': validated,
-              'pending_validation': total - validated,
-              'pending_claims': pendingClaims,
-            };
-          }
-        }
-      } catch (e) {
-        debugPrint('getTeacherStats DB error: $e');
-      }
-    }
-
-    final sessions = await getTimetableSessions(role: 'teacher', userId: teacherId);
     final validated = sessions.where((s) => s.isValidated || s.isCompleted).length;
     final pending = sessions.where((s) => !s.isValidated && !s.isCompleted).length;
     return {
       'total_sessions': sessions.length,
       'validated_sessions': validated,
       'pending_validation': pending,
-      'pending_claims': pendingClaims,
+      'pending_claims': claims.where((c) => c.status == 'PENDING_TEACHER').length,
     };
   }
 
