@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import '../models/user_model.dart';
 import '../models/session_model.dart';
 import '../services/supabase_service.dart';
@@ -503,56 +504,95 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
 
   void _showAbsenceDeclarationDialog(SessionModel session) {
     final reasonCtrl = TextEditingController();
+    String? attachedFileName;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: const [
-            Icon(Icons.event_busy_rounded, color: Color(0xFFF59E0B), size: 24),
-            SizedBox(width: 8),
-            Text('Déclaration d\'absence', style: TextStyle(fontSize: 18)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: const [
+              Icon(Icons.event_busy_rounded, color: Color(0xFFF59E0B), size: 24),
+              SizedBox(width: 8),
+              Text('Déclaration d\'absence', style: TextStyle(fontSize: 18)),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Matière : ${session.courseName}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text('Créneau : ${session.timeRange} (${session.room})', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                const SizedBox(height: 12),
+                const Text(
+                  'Vous êtes dans la fenêtre pré-séance (15 min avant le cours). Vous pouvez notifier à l\'avance votre enseignant et joindre un justificatif.',
+                  style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: reasonCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Motif ou commentaire (optionnel)',
+                    hintText: 'Ex: Raison médicale, transport...',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 44),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: Icon(
+                    attachedFileName != null ? Icons.check_circle_rounded : Icons.attach_file_rounded,
+                    color: attachedFileName != null ? AppTheme.present : AppTheme.primary,
+                    size: 18,
+                  ),
+                  label: Text(
+                    attachedFileName ?? 'Joindre un justificatif (PDF / Image)',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: attachedFileName != null ? AppTheme.present : AppTheme.primary,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final result = await FilePicker.pickFiles(
+                      type: FileType.custom,
+                      allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
+                    );
+                    if (result != null && result.isNotEmpty) {
+                      setDialogState(() {
+                        attachedFileName = result.first.name;
+                      });
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              child: const Text('Annuler'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFF59E0B)),
+              child: const Text('Confirmer l\'absence', style: TextStyle(color: Colors.white)),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final reason = reasonCtrl.text.trim();
+                final fileNote = attachedFileName != null ? ' [Justificatif: $attachedFileName]' : '';
+                final notes = reason.isNotEmpty
+                    ? 'Absence préventive : $reason$fileNote'
+                    : 'Absence préventive déclarée par l\'étudiant$fileNote';
+                await _submitCheckin(session, 'ABSENT', notes);
+              },
+            ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Matière : ${session.courseName}', style: const TextStyle(fontWeight: FontWeight.bold)),
-            Text('Créneau : ${session.timeRange} (${session.room})', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-            const SizedBox(height: 12),
-            const Text(
-              'Vous êtes dans la fenêtre pré-séance (15 min avant le cours). Vous pouvez notifier à l\'avance votre enseignant de votre absence.',
-              style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: reasonCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Motif ou commentaire (optionnel)',
-                hintText: 'Ex: Raison médicale, transport...',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            child: const Text('Annuler'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFF59E0B)),
-            child: const Text('Confirmer l\'absence', style: TextStyle(color: Colors.white)),
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final notes = reasonCtrl.text.trim().isNotEmpty
-                  ? 'Absence préventive : ${reasonCtrl.text.trim()}'
-                  : 'Absence préventive déclarée par l\'étudiant';
-              await _submitCheckin(session, 'ABSENT', notes);
-            },
-          ),
-        ],
       ),
     );
   }
