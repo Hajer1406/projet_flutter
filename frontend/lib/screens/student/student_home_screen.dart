@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import '../../models/user_model.dart';
 import '../../models/stats_model.dart';
 import '../../models/attendance_model.dart';
@@ -290,7 +291,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           ),
           const SizedBox(height: 10),
 
-          InteractiveTimetable(user: widget.user),
+          InteractiveTimetable(user: widget.user, onAttendanceChanged: _loadAll),
         ],
       ),
     );
@@ -362,7 +363,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   Widget _buildTimetableTab() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
-      child: InteractiveTimetable(user: widget.user),
+      child: InteractiveTimetable(user: widget.user, onAttendanceChanged: _loadAll),
     );
   }
 
@@ -676,6 +677,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 540),
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
         padding: EdgeInsets.only(
@@ -721,27 +723,44 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-              const Text('Pièce justificative (Supabase Storage) :', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+              const Text('Pièce justificative (PDF / Image) :', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
-                  color: AppTheme.primaryLight.withValues(alpha: 0.4),
+              StatefulBuilder(
+                builder: (c, setPickerState) => InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppTheme.primary.withValues(alpha: 0.2)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.picture_as_pdf_rounded, color: AppTheme.primary, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        proofCtrl.text,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.primary),
-                      ),
+                  onTap: () async {
+                    final res = await FilePicker.pickFiles(
+                      type: FileType.custom,
+                      allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
+                    );
+                    if (res != null && res.isNotEmpty) {
+                      setPickerState(() {
+                        proofCtrl.text = res.first.name;
+                      });
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primaryLight.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppTheme.primary.withValues(alpha: 0.2)),
                     ),
-                    const Icon(Icons.check_circle_rounded, color: AppTheme.present, size: 18),
-                  ],
+                    child: Row(
+                      children: [
+                        const Icon(Icons.attach_file_rounded, color: AppTheme.primary, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            proofCtrl.text,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.primary),
+                          ),
+                        ),
+                        const Icon(Icons.upload_file_rounded, color: AppTheme.present, size: 18),
+                      ],
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(height: 24),
@@ -758,7 +777,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                     child: ElevatedButton(
                       child: const Text('Transmettre'),
                       onPressed: () async {
-                        if (reasonCtrl.text.trim().isEmpty) return;
+                        if (reasonCtrl.text.trim().isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Veuillez saisir le motif de votre contestation.'),
+                              backgroundColor: AppTheme.absent,
+                            ),
+                          );
+                          return;
+                        }
                         Navigator.pop(ctx);
                         await SupabaseService().submitClaim(
                           attendanceId: item.attendanceId,

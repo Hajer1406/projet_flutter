@@ -216,6 +216,51 @@ class _KlassHeaderState extends State<KlassHeader> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 18),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 42),
+                    foregroundColor: AppTheme.absent,
+                    side: BorderSide(color: AppTheme.absent.withValues(alpha: 0.4)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: const Icon(Icons.delete_forever_rounded, size: 18),
+                  label: const Text('Supprimer mon compte', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                  onPressed: () {
+                    showDialog(
+                      context: context,
+                      builder: (confirmCtx) => AlertDialog(
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                        title: const Text('Confirmer la suppression', style: TextStyle(fontWeight: FontWeight.w800)),
+                        content: const Text(
+                          'Voulez-vous vraiment supprimer votre compte ? Cette action est irréversible.',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(confirmCtx),
+                            child: const Text('Annuler'),
+                          ),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.absent),
+                            onPressed: () async {
+                              Navigator.pop(confirmCtx);
+                              Navigator.pop(ctx);
+                              await SupabaseService().deleteCurrentAccount();
+                              if (mounted) {
+                                Navigator.of(this.context).pushAndRemoveUntil(
+                                  MaterialPageRoute(builder: (_) => const LoginScreen()),
+                                  (route) => false,
+                                );
+                              }
+                            },
+                            child: const Text('Supprimer', style: TextStyle(color: Colors.white)),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),

@@ -11,11 +11,13 @@ import 'klass_status_badge.dart';
 class InteractiveTimetable extends StatefulWidget {
   final UserModel user;
   final Function(SessionModel)? onSessionTap;
+  final VoidCallback? onAttendanceChanged;
 
   const InteractiveTimetable({
     super.key,
     required this.user,
     this.onSessionTap,
+    this.onAttendanceChanged,
   });
 
   @override
@@ -454,40 +456,60 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
                               ),
                             ],
                           ),
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                              backgroundColor: widget.user.isDirector
-                                  ? AppTheme.primary
-                                  : (s.isValidated
-                                      ? AppTheme.surfaceDark
-                                      : (s.isInProgress ? AppTheme.primary : AppTheme.border)),
-                              disabledBackgroundColor: AppTheme.borderSubtle,
-                              disabledForegroundColor: AppTheme.textMuted,
-                            ),
-                            icon: Icon(
-                              widget.user.isDirector
-                                  ? Icons.fact_check_rounded
-                                  : (s.isValidated
-                                      ? Icons.visibility_rounded
-                                      : (s.isInProgress ? Icons.how_to_reg_rounded : Icons.schedule_rounded)),
-                              size: 16,
-                            ),
-                            label: Text(
-                              widget.user.isDirector
-                                  ? 'Consulter la séance'
-                                  : (s.isValidated
-                                      ? 'Voir l\'Appel'
-                                      : (s.isInProgress ? 'Faire l\'Appel' : 'Appel non ouvert')),
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                            ),
-                            onPressed: (widget.user.isDirector || s.isValidated || s.isInProgress)
-                                ? () {
-                                    if (widget.onSessionTap != null) {
-                                      widget.onSessionTap!(s);
-                                    }
-                                  }
-                                : null,
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (widget.user.isDirector) ...[
+                                IconButton(
+                                  tooltip: 'Modifier la séance',
+                                  icon: const Icon(Icons.edit_outlined, size: 18, color: AppTheme.primary),
+                                  onPressed: () => _showEditSessionDialog(s),
+                                ),
+                                IconButton(
+                                  tooltip: 'Supprimer la séance',
+                                  icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppTheme.absent),
+                                  onPressed: () async {
+                                    await SupabaseService().deleteDirectorSession(s.id);
+                                    _loadSessions();
+                                  },
+                                ),
+                              ],
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                  backgroundColor: widget.user.isDirector
+                                      ? AppTheme.primary
+                                      : (s.isValidated
+                                          ? AppTheme.surfaceDark
+                                          : (s.isInProgress ? AppTheme.primary : AppTheme.border)),
+                                  disabledBackgroundColor: AppTheme.borderSubtle,
+                                  disabledForegroundColor: AppTheme.textMuted,
+                                ),
+                                icon: Icon(
+                                  widget.user.isDirector
+                                      ? Icons.fact_check_rounded
+                                      : (s.isValidated
+                                          ? Icons.visibility_rounded
+                                          : (s.isInProgress ? Icons.how_to_reg_rounded : Icons.schedule_rounded)),
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  widget.user.isDirector
+                                      ? 'Consulter la séance'
+                                      : (s.isValidated
+                                          ? 'Voir l\'Appel'
+                                          : (s.isInProgress ? 'Faire l\'Appel' : 'Appel non ouvert')),
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                ),
+                                onPressed: (widget.user.isDirector || s.isValidated || s.isInProgress)
+                                    ? () {
+                                        if (widget.onSessionTap != null) {
+                                          widget.onSessionTap!(s);
+                                        }
+                                      }
+                                    : null,
+                              ),
+                            ],
                           ),
                         ],
                       ],
@@ -502,9 +524,60 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
     );
   }
 
+  void _showEditSessionDialog(SessionModel s) {
+    final courseCtrl = TextEditingController(text: s.courseName);
+    final roomCtrl = TextEditingController(text: s.room);
+    final startCtrl = TextEditingController(text: s.startTime);
+    final endCtrl = TextEditingController(text: s.endTime);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Modifier la séance', style: TextStyle(fontWeight: FontWeight.w800)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: courseCtrl, decoration: const InputDecoration(labelText: 'Matière')),
+              const SizedBox(height: 10),
+              TextField(controller: roomCtrl, decoration: const InputDecoration(labelText: 'Salle')),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(child: TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Début (HH:MM)'))),
+                  const SizedBox(width: 10),
+                  Expanded(child: TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'Fin (HH:MM)'))),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await SupabaseService().updateDirectorSession(
+                oldSession: s,
+                courseName: courseCtrl.text.trim(),
+                room: roomCtrl.text.trim(),
+                startTime: startCtrl.text.trim(),
+                endTime: endCtrl.text.trim(),
+              );
+              _loadSessions();
+            },
+            child: const Text('Enregistrer'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showAbsenceDeclarationDialog(SessionModel session) {
     final reasonCtrl = TextEditingController();
     String? attachedFileName;
+    String declarationType = 'ABSENT'; // 'ABSENT' ou 'LATE'
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -514,7 +587,7 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
             children: const [
               Icon(Icons.event_busy_rounded, color: Color(0xFFF59E0B), size: 24),
               SizedBox(width: 8),
-              Text('Déclaration d\'absence', style: TextStyle(fontSize: 18)),
+              Text('Déclaration & Justificatif', style: TextStyle(fontSize: 17)),
             ],
           ),
           content: SingleChildScrollView(
@@ -525,11 +598,22 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
                 Text('Matière : ${session.courseName}', style: const TextStyle(fontWeight: FontWeight.bold)),
                 Text('Créneau : ${session.timeRange} (${session.room})', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
                 const SizedBox(height: 12),
-                const Text(
-                  'Vous êtes dans la fenêtre pré-séance (15 min avant le cours). Vous pouvez notifier à l\'avance votre enseignant et joindre un justificatif.',
-                  style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                Row(
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Absence'),
+                      selected: declarationType == 'ABSENT',
+                      onSelected: (v) { if (v) setDialogState(() => declarationType = 'ABSENT'); },
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('Retard'),
+                      selected: declarationType == 'LATE',
+                      onSelected: (v) { if (v) setDialogState(() => declarationType = 'LATE'); },
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 TextField(
                   controller: reasonCtrl,
                   maxLines: 2,
@@ -580,15 +664,19 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFF59E0B)),
-              child: const Text('Confirmer l\'absence', style: TextStyle(color: Colors.white)),
+              child: Text(
+                declarationType == 'LATE' ? 'Confirmer le retard' : 'Confirmer l\'absence',
+                style: const TextStyle(color: Colors.white),
+              ),
               onPressed: () async {
                 Navigator.pop(ctx);
                 final reason = reasonCtrl.text.trim();
                 final fileNote = attachedFileName != null ? ' [Justificatif: $attachedFileName]' : '';
+                final prefix = declarationType == 'LATE' ? 'Retard signalé' : 'Absence préventive';
                 final notes = reason.isNotEmpty
-                    ? 'Absence préventive : $reason$fileNote'
-                    : 'Absence préventive déclarée par l\'étudiant$fileNote';
-                await _submitCheckin(session, 'ABSENT', notes);
+                    ? '$prefix : $reason$fileNote'
+                    : '$prefix déclaré(e) par l\'étudiant$fileNote';
+                await _submitCheckin(session, declarationType, notes);
               },
             ),
           ],
@@ -770,10 +858,10 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
         ),
         actions: [
           TextButton(
-            child: const Text('Déclarer une Absence préventive'),
-            onPressed: () async {
+            child: const Text('Déclarer Absence / Justificatif'),
+            onPressed: () {
               Navigator.pop(ctx);
-              await _submitCheckin(session, 'ABSENT', 'Signalement préventif de l\'étudiant');
+              _showAbsenceDeclarationDialog(session);
             },
           ),
           ElevatedButton(
@@ -820,6 +908,7 @@ class _InteractiveTimetableState extends State<InteractiveTimetable> {
           ),
         );
         _loadSessions();
+        widget.onAttendanceChanged?.call();
       }
     } catch (e) {
       if (mounted) {

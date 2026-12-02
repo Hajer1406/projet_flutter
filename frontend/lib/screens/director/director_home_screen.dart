@@ -1,5 +1,6 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/user_model.dart';
 import '../../models/session_model.dart';
 import '../../models/stats_model.dart';
@@ -31,7 +32,71 @@ class _DirectorHomeScreenState extends State<DirectorHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _loadSavedRules();
     _loadDirectorData();
+  }
+
+  Future<void> _loadSavedRules() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('director_institutional_rules');
+      if (raw != null && raw.isNotEmpty) {
+        final List<dynamic> decoded = jsonDecode(raw);
+        if (mounted) {
+          setState(() {
+            _rules.clear();
+            for (final item in decoded) {
+              _rules.add({
+                'title': item['title'] ?? '',
+                'value': item['value'] ?? '',
+                'desc': item['desc'] ?? '',
+                'icon': Icons.tune_rounded,
+                'color': AppTheme.primary,
+              });
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _syncRuleToSessionModel() {
+    for (final r in _rules) {
+      final title = (r['title'] ?? '').toString();
+      if (title.contains('Auto-Émargement')) {
+        final match = RegExp(r'(\d+)').firstMatch((r['value'] ?? '').toString());
+        if (match != null) {
+          final mins = int.tryParse(match.group(1)!);
+          if (mins != null && mins > 0) {
+            SessionModel.minutesBeforeCheckin = mins;
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _saveRules() async {
+    _syncRuleToSessionModel();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final serializable = _rules.map((r) => {
+        'title': r['title'],
+        'value': r['value'],
+        'desc': r['desc'],
+      }).toList();
+      await prefs.setString('director_institutional_rules', jsonEncode(serializable));
+    } catch (_) {}
+
+    // Synchroniser avec la table `institution_settings` de Supabase
+    try {
+      final client = SupabaseService().clientOrNull;
+      if (client != null) {
+        await client.from('institution_settings').update({
+          'self_declaration_window_minutes': SessionModel.minutesBeforeCheckin,
+          'updated_at': DateTime.now().toIso8601String(),
+        }).neq('id', '00000000-0000-0000-0000-000000000000');
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadDirectorData() async {
@@ -936,9 +1001,100 @@ class _DirectorHomeScreenState extends State<DirectorHomeScreen> {
   Widget _buildTimetableTab() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
-      child: InteractiveTimetable(
-        user: widget.user,
-        onSessionTap: _showSessionDetailsDialog,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Planning Institutionnel',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.primary,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Ajouter'),
+                onPressed: _showAddSessionDialog,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          InteractiveTimetable(
+            user: widget.user,
+            onSessionTap: _showSessionDetailsDialog,
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAddSessionDialog() {
+    final courseCtrl = TextEditingController();
+    final teacherCtrl = TextEditingController(text: 'A. FKIRI');
+    final classCtrl = TextEditingController(text: 'DSI 31');
+    final roomCtrl = TextEditingController(text: 'B022');
+    final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
+    final startCtrl = TextEditingController(text: '08:30');
+    final endCtrl = TextEditingController(text: '10:00');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Ajouter une séance', style: TextStyle(fontWeight: FontWeight.w800)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: courseCtrl, decoration: const InputDecoration(labelText: 'Matière')),
+              const SizedBox(height: 8),
+              TextField(controller: teacherCtrl, decoration: const InputDecoration(labelText: 'Enseignant')),
+              const SizedBox(height: 8),
+              TextField(controller: classCtrl, decoration: const InputDecoration(labelText: 'Classe (ex: DSI 31)')),
+              const SizedBox(height: 8),
+              TextField(controller: roomCtrl, decoration: const InputDecoration(labelText: 'Salle')),
+              const SizedBox(height: 8),
+              TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Date (AAAA-MM-JJ)')),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Début (HH:MM)'))),
+                  const SizedBox(width: 8),
+                  Expanded(child: TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'Fin (HH:MM)'))),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+          ElevatedButton(
+            onPressed: () async {
+              if (courseCtrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx);
+              await SupabaseService().addDirectorSession(
+                courseName: courseCtrl.text.trim(),
+                teacherName: teacherCtrl.text.trim(),
+                className: classCtrl.text.trim(),
+                room: roomCtrl.text.trim(),
+                sessionDate: dateCtrl.text.trim(),
+                startTime: startCtrl.text.trim(),
+                endTime: endCtrl.text.trim(),
+              );
+              if (mounted) {
+                setState(() {});
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Séance ajoutée au planning.'), backgroundColor: AppTheme.present),
+                );
+              }
+            },
+            child: const Text('Ajouter'),
+          ),
+        ],
       ),
     );
   }
@@ -1344,6 +1500,7 @@ class _DirectorHomeScreenState extends State<DirectorHomeScreen> {
             style: ElevatedButton.styleFrom(backgroundColor: AppTheme.absent),
             onPressed: () {
               setState(() => _rules.removeAt(index));
+              _saveRules();
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Règle supprimée.'), backgroundColor: AppTheme.absent),
@@ -1424,6 +1581,7 @@ class _DirectorHomeScreenState extends State<DirectorHomeScreen> {
                   });
                 }
               });
+              _saveRules();
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(

@@ -18,6 +18,7 @@ class SupabaseService {
   }
 
   UserModel? currentUser;
+  dynamic get clientOrNull => SupabaseConfig.client;
 
   // État local réactif pour assurer un fonctionnement 100% autonome et fluide
   late List<UserModel> _users;
@@ -27,6 +28,10 @@ class SupabaseService {
   late List<ClaimModel> _claims;
   late List<NotificationModel> _notifications;
   late List<AuditLogItem> _auditLogs;
+  final Map<int, String> _sessionUuidByHash = {};
+  final Map<int, SessionModel> _loadedSessionsById = {};
+  final Map<int, String> _localSelfDeclaredStatus = {};
+  final Map<int, Map<String, String>> _localSelfDeclaredStudents = {};
 
   void _initLocalState() {
     _users = [
@@ -1185,8 +1190,24 @@ class SupabaseService {
               } catch (_) {}
             }
 
-            realSessions.add(SessionModel(
-              id:          (raw['id'] as String).hashCode,
+            final int sessionHashId = (raw['id'] as String).hashCode;
+            _sessionUuidByHash[sessionHashId] = raw['id'] as String;
+
+            // Compter les présents réels dans la table `attendances` de Supabase
+            int dbPresentCount = 0;
+            try {
+              final attRows = await client
+                  .from('attendances')
+                  .select('id')
+                  .eq('session_id', raw['id'])
+                  .eq('status', 'present');
+              dbPresentCount = attRows.length;
+            } catch (_) {}
+            final localPresentCount = (_localSelfDeclaredStudents[sessionHashId]?.values.where((v) => v == 'PRESENT').length ?? 0);
+            final effectivePresentCount = dbPresentCount > localPresentCount ? dbPresentCount : localPresentCount;
+
+            final sessionObj = SessionModel(
+              id:          sessionHashId,
               courseId:    subject['id'] != null ? (subject['id'] as String).hashCode : 1,
               courseName:  subject['name'] as String? ?? 'Cours',
               courseCode:  subject['code'] as String? ?? 'CODE',
@@ -1203,9 +1224,12 @@ class SupabaseService {
               status:       computedStatus,
               isValidated:  isLocked || isCallDone,
               sessionCode:  null,
-              studentAttendanceStatus: studentStatus,
+              studentAttendanceStatus: _localSelfDeclaredStatus[sessionHashId] ?? studentStatus,
+              presentCount: effectivePresentCount,
               totalStudents: totalStudents,
-            ));
+            );
+            _loadedSessionsById[sessionHashId] = sessionObj;
+            realSessions.add(sessionObj);
           }
 
           // ─── Filtrer selon le rôle ──────────────────────────────────────────
@@ -1346,10 +1370,82 @@ class SupabaseService {
 
   // ================= 3. FEUILLE D'ÉMARGEMENT & APPEL =================
   Future<Map<String, dynamic>> getSessionAttendanceSheet(int sessionId) async {
-    final session = _sessions.firstWhere(
-      (s) => s.id == sessionId,
-      orElse: () => _sessions[0],
-    );
+    final session = _loadedSessionsById[sessionId] ??
+        _sessions.firstWhere(
+          (s) => s.id == sessionId,
+          orElse: () => _sessions[0],
+        );
+
+    final client = SupabaseConfig.client;
+    final sessionUuid = _sessionUuidByHash[sessionId];
+    if (client != null && sessionUuid != null) {
+      try {
+        // 1. Trouver l'ID de la classe dans Supabase
+        final classRow = await client
+            .from('classes')
+            .select('id')
+            .eq('name', session.className)
+            .maybeSingle();
+        if (classRow != null) {
+          final scRows = await client
+              .from('student_classes')
+              .select('student_id, profiles(id, email, first_name, last_name)')
+              .eq('class_id', classRow['id']);
+          final attRows = await client
+              .from('attendances')
+              .select('student_id, status, profiles(id, email, first_name, last_name)')
+              .eq('session_id', sessionUuid);
+          final Map<String, String> attByStudentId = {};
+          for (final a in attRows) {
+            attByStudentId[a['student_id'] as String] = (a['status'] as String? ?? 'present').toUpperCase();
+          }
+
+          if (scRows.isNotEmpty || attRows.isNotEmpty) {
+            final List<StudentAttendanceItem> dbStudents = [];
+            final Set<String> addedUids = {};
+            for (final sc in scRows) {
+              final prof = sc['profiles'] as Map<String, dynamic>? ?? {};
+              final uid = prof['id'] as String? ?? '';
+              addedUids.add(uid);
+              final name = '${prof['first_name'] ?? ''} ${prof['last_name'] ?? ''}'.trim();
+              final email = prof['email'] as String? ?? '';
+              final st = attByStudentId[uid] ?? 'ABSENT';
+              dbStudents.add(StudentAttendanceItem(
+                studentId: uid.hashCode,
+                studentName: name.isNotEmpty ? name : email.split('@').first,
+                studentEmail: email,
+                attendanceId: uid.hashCode,
+                status: st,
+                declaredBy: attByStudentId.containsKey(uid) ? 'STUDENT' : 'TEACHER',
+              ));
+            }
+            for (final a in attRows) {
+              final uid = a['student_id'] as String? ?? '';
+              if (!addedUids.contains(uid)) {
+                final prof = a['profiles'] as Map<String, dynamic>? ?? {};
+                final name = '${prof['first_name'] ?? ''} ${prof['last_name'] ?? ''}'.trim();
+                final email = prof['email'] as String? ?? '';
+                dbStudents.add(StudentAttendanceItem(
+                  studentId: uid.hashCode,
+                  studentName: name.isNotEmpty ? name : email.split('@').first,
+                  studentEmail: email,
+                  attendanceId: uid.hashCode,
+                  status: (a['status'] as String? ?? 'present').toUpperCase(),
+                  declaredBy: 'STUDENT',
+                ));
+              }
+            }
+            return {
+              'session': session,
+              'students': dbStudents,
+              'isValidated': session.isValidated,
+            };
+          }
+        }
+      } catch (e) {
+        debugPrint('getSessionAttendanceSheet DB error: $e');
+      }
+    }
 
     // Filtrer les étudiants appartenant à la classe de cette séance
     final targetClass = session.className.toLowerCase().replaceAll(' ', '');
@@ -1360,15 +1456,19 @@ class SupabaseService {
     ).toList();
 
     final List<StudentAttendanceItem> attendanceList;
+    final selfMap = _localSelfDeclaredStudents[sessionId] ?? {};
     if (matchingStudents.isNotEmpty) {
-      attendanceList = matchingStudents.map((u) => StudentAttendanceItem(
-        studentId: u.id,
-        studentName: u.fullName,
-        studentEmail: u.email,
-        attendanceId: 200 + u.id,
-        status: (u.email.contains('trabelsi') && session.id == 103) ? 'PRESENT' : 'PRESENT',
-        declaredBy: 'TEACHER',
-      )).toList();
+      attendanceList = matchingStudents.map((u) {
+        final selfStatus = selfMap[u.email.toLowerCase()];
+        return StudentAttendanceItem(
+          studentId: u.id,
+          studentName: u.fullName,
+          studentEmail: u.email,
+          attendanceId: 200 + u.id,
+          status: selfStatus ?? 'PRESENT',
+          declaredBy: selfStatus != null ? 'STUDENT' : 'TEACHER',
+        );
+      }).toList();
     } else {
       attendanceList = List<StudentAttendanceItem>.from(_attendances);
     }
@@ -1382,10 +1482,40 @@ class SupabaseService {
 
   Future<void> saveSessionAttendance(int sessionId, List<StudentAttendanceItem> items, int teacherId) async {
     _attendances = List.from(items);
+    final client = SupabaseConfig.client;
+    final sessionUuid = _sessionUuidByHash[sessionId];
+    if (client != null && sessionUuid != null) {
+      for (final item in items) {
+        try {
+          final prof = await client.from('profiles').select('id').eq('email', item.studentEmail).maybeSingle();
+          if (prof != null) {
+            await client.from('attendances').upsert({
+              'session_id': sessionUuid,
+              'student_id': prof['id'],
+              'status': item.status.toLowerCase(),
+              'recorded_at': DateTime.now().toIso8601String(),
+            }, onConflict: 'session_id,student_id');
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   Future<void> validateSessionAttendance(int sessionId, List<StudentAttendanceItem> items, int teacherId) async {
-    _attendances = List.from(items);
+    await saveSessionAttendance(sessionId, items, teacherId);
+    final client = SupabaseConfig.client;
+    final sessionUuid = _sessionUuidByHash[sessionId];
+    if (client != null && sessionUuid != null) {
+      try {
+        await client.from('sessions').update({
+          'is_call_done': true,
+          'is_locked': true,
+          'status': 'closed',
+        }).eq('id', sessionUuid);
+      } catch (e) {
+        debugPrint('Erreur validateSessionAttendance DB: $e');
+      }
+    }
     final idx = _sessions.indexWhere((s) => s.id == sessionId);
     if (idx != -1) {
       final old = _sessions[idx];
@@ -1462,18 +1592,58 @@ class SupabaseService {
       }
     }
 
+    _localSelfDeclaredStatus[sessionId] = status;
+    final studentEmail = (currentUser?.email ?? '').toLowerCase();
+    if (studentEmail.isNotEmpty) {
+      _localSelfDeclaredStudents.putIfAbsent(sessionId, () => {});
+      _localSelfDeclaredStudents[sessionId]![studentEmail] = status;
+    }
+
+    // Notifier l'enseignant de l'émargement de l'étudiant (local + Supabase)
+    final sessionObj = _loadedSessionsById[sessionId];
+    final notifTitle = 'Émargement étudiant';
+    final notifMsg = '${currentUser?.fullName ?? studentEmail} a émargé ($status) pour ${sessionObj?.courseName ?? "la séance"}.';
+    _notifications.insert(
+      0,
+      NotificationModel(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        userId: 'TEACHER',
+        title: notifTitle,
+        message: notifMsg,
+        type: 'CHECKIN',
+        read: false,
+        createdAt: DateTime.now(),
+      ),
+    );
     final client = SupabaseConfig.client;
-    final currentAuthUser = client?.auth.currentUser;
-    if (client != null && currentAuthUser != null) {
+    final String? uid = client?.auth.currentUser?.id ?? currentUser?.supabaseUid;
+    final sessionUuid = _sessionUuidByHash[sessionId];
+
+    if (client != null && sessionUuid != null) {
       try {
-        // Enregistrer la présence dans la base Supabase réelle
-        await client.from('attendance_records').upsert({
-          'student_id': currentAuthUser.id,
-          'status': status,
-          'declared_by': 'STUDENT',
-          'self_declared_at': DateTime.now().toIso8601String(),
-          'notes': notes,
-        });
+        final sessRow = await client.from('sessions').select('teacher_id').eq('id', sessionUuid).maybeSingle();
+        if (sessRow != null && sessRow['teacher_id'] != null) {
+          await client.from('notifications').insert({
+            'user_id': sessRow['teacher_id'],
+            'title': notifTitle,
+            'body': notifMsg,
+            'type': 'CHECKIN',
+          });
+        }
+      } catch (_) {}
+    }
+
+    if (client != null && uid != null && uid.isNotEmpty && sessionUuid != null) {
+      try {
+        // Enregistrer la présence dans la vraie table `attendances` de Supabase
+        await client.from('attendances').upsert({
+          'session_id': sessionUuid,
+          'student_id': uid,
+          'status': status.toLowerCase(),
+          'declared_status': status.toLowerCase(),
+          'correction_reason': notes,
+          'recorded_at': DateTime.now().toIso8601String(),
+        }, onConflict: 'session_id,student_id');
       } catch (e) {
         debugPrint('Erreur Supabase selfDeclare: $e');
       }
@@ -1505,71 +1675,92 @@ class SupabaseService {
         totalStudents: old.totalStudents,
       );
     }
+
+    // Mettre à jour l'historique & les KPIs de l'étudiant immédiatement
+    final bool hasJustif = notes != null && notes.contains('[Justificatif:');
+    final String historyStatus = (status == 'ABSENT' && hasJustif) ? 'EXCUSED' : status;
+    final hIdx = _history.indexWhere((h) => h.sessionId == sessionId);
+    final newItem = AttendanceHistoryItem(
+      attendanceId: DateTime.now().millisecondsSinceEpoch,
+      sessionId: sessionId,
+      courseName: idx != -1 ? _sessions[idx].courseName : 'Séance',
+      courseCode: idx != -1 ? _sessions[idx].courseCode : 'CODE',
+      courseColor: idx != -1 ? _sessions[idx].courseColor : '#4F46E5',
+      teacherName: idx != -1 ? _sessions[idx].teacherName : 'Enseignant',
+      sessionDate: idx != -1 ? _sessions[idx].sessionDate : DateTime.now().toString().split(' ')[0],
+      startTime: idx != -1 ? _sessions[idx].startTime : '08:30',
+      endTime: idx != -1 ? _sessions[idx].endTime : '10:00',
+      room: idx != -1 ? _sessions[idx].room : '',
+      status: historyStatus,
+      declaredBy: 'STUDENT',
+      teacherValidated: false,
+      notes: notes ?? '',
+      hasClaim: false,
+    );
+    if (hIdx != -1) {
+      _history[hIdx] = newItem;
+    } else {
+      _history.insert(0, newItem);
+    }
   }
 
   Future<List<AttendanceHistoryItem>> getStudentAttendanceHistory(int studentId) async {
     final client = SupabaseConfig.client;
-    final currentAuthUser = client?.auth.currentUser;
-    if (client != null && currentAuthUser != null) {
+    final String? uid = client?.auth.currentUser?.id ?? currentUser?.supabaseUid;
+    if (client != null && uid != null && uid.isNotEmpty) {
       try {
         final res = await client
-            .from('attendance_records')
+            .from('attendances')
             .select('''
               id,
+              session_id,
               status,
-              declared_by,
-              teacher_validated,
-              notes,
-              session:timetable_sessions(
+              correction_reason,
+              recorded_at,
+              session:sessions(
                 id,
                 room,
                 start_time,
                 end_time,
-                session_date,
-                course:courses(name, code, color_hex),
-                teacher:profiles!teacher_id(full_name)
-              ),
-              claim:absence_claims(id, status)
+                subject:subjects(name, code, color),
+                teacher:profiles!sessions_teacher_id_fkey(first_name, last_name)
+              )
             ''')
-            .eq('student_id', currentAuthUser.id)
-            .order('created_at', ascending: false);
+            .eq('student_id', uid)
+            .order('recorded_at', ascending: false);
 
         if (res.isNotEmpty) {
           final List<AttendanceHistoryItem> realHistory = [];
           for (final raw in res) {
             final sess = raw['session'] as Map<String, dynamic>? ?? {};
-            final course = sess['course'] as Map<String, dynamic>? ?? {};
+            final subj = sess['subject'] as Map<String, dynamic>? ?? {};
             final teacher = sess['teacher'] as Map<String, dynamic>? ?? {};
-            final claimList = raw['claim'] as List<dynamic>?;
-            final claim = (claimList != null && claimList.isNotEmpty) ? claimList.first as Map<String, dynamic> : null;
+            final tName = '${teacher['first_name'] ?? ''} ${teacher['last_name'] ?? ''}'.trim();
+            final stDt = DateTime.tryParse(sess['start_time'] as String? ?? '')?.toLocal();
+            final enDt = DateTime.tryParse(sess['end_time'] as String? ?? '')?.toLocal();
 
             realHistory.add(AttendanceHistoryItem(
               attendanceId: raw['id'].hashCode,
-              sessionId: sess['id']?.hashCode ?? 1,
-              courseName: course['name'] as String? ?? 'Cours',
-              courseCode: course['code'] as String? ?? 'CODE',
-              courseColor: course['color_hex'] as String? ?? '#3B82F6',
-              teacherName: teacher['full_name'] as String? ?? 'Enseignant',
-              sessionDate: sess['session_date'] as String? ?? '',
-              startTime: (sess['start_time'] as String? ?? '08:30').substring(0, 5),
-              endTime: (sess['end_time'] as String? ?? '10:00').substring(0, 5),
+              sessionId: (raw['session_id'] as String? ?? '').hashCode,
+              courseName: subj['name'] as String? ?? 'Cours',
+              courseCode: subj['code'] as String? ?? 'CODE',
+              courseColor: subj['color'] as String? ?? '#4F46E5',
+              teacherName: tName.isNotEmpty ? tName : 'Enseignant',
+              sessionDate: stDt != null ? stDt.toIso8601String().substring(0, 10) : '',
+              startTime: stDt != null ? '${stDt.hour.toString().padLeft(2, '0')}:${stDt.minute.toString().padLeft(2, '0')}' : '08:30',
+              endTime: enDt != null ? '${enDt.hour.toString().padLeft(2, '0')}:${enDt.minute.toString().padLeft(2, '0')}' : '10:00',
               room: sess['room'] as String? ?? 'Salle',
-              status: raw['status'] as String? ?? 'PRESENT',
-              declaredBy: raw['declared_by'] as String? ?? 'STUDENT',
-              teacherValidated: raw['teacher_validated'] as bool? ?? false,
-              notes: raw['notes'] as String? ?? '',
-              hasClaim: claim != null,
-              claimId: claim?['id']?.hashCode,
-              claimStatus: claim?['status'] as String?,
+              status: (raw['status'] as String? ?? 'present').toUpperCase(),
+              declaredBy: 'STUDENT',
+              teacherValidated: false,
+              notes: raw['correction_reason'] as String? ?? '',
+              hasClaim: false,
             ));
           }
           return realHistory;
-        } else {
-          // Aucun enregistrement pour ce nouvel étudiant
-          return [];
         }
       } catch (e) {
-        debugPrint('Erreur chargement Supabase attendance_records: $e');
+        debugPrint('Erreur chargement historique Supabase: $e');
       }
     }
 
@@ -1583,16 +1774,20 @@ class SupabaseService {
   Future<StudentStatsModel> getStudentStats(int studentId) async {
     final history = await getStudentAttendanceHistory(studentId);
     if (history.isEmpty) {
-      // Nouvel étudiant : départ propre et immaculé
+      final localPresent = _localSelfDeclaredStatus.values.where((v) => v == 'PRESENT').length;
+      final localAbsent = _localSelfDeclaredStatus.values.where((v) => v == 'ABSENT').length;
+      final localLate = _localSelfDeclaredStatus.values.where((v) => v == 'LATE').length;
+      final localTotal = localPresent + localAbsent + localLate;
+      final localRate = localTotal > 0 ? ((localPresent + localLate * 0.5) / localTotal * 100).clamp(0.0, 100.0) : 100.0;
       return StudentStatsModel(
-        totalSessions: 0,
-        presentCount: 0,
-        absentUnexcused: 0,
+        totalSessions: localTotal,
+        presentCount: localPresent,
+        absentUnexcused: localAbsent,
         absentExcused: 0,
-        lateCount: 0,
-        attendanceRate: 100.0,
-        disqualificationRisk: false,
-        remainingAbsencesBeforeElimination: 5,
+        lateCount: localLate,
+        attendanceRate: double.parse(localRate.toStringAsFixed(1)),
+        disqualificationRisk: localAbsent >= 3,
+        remainingAbsencesBeforeElimination: (5 - localAbsent).clamp(0, 5),
       );
     }
 
@@ -1665,7 +1860,7 @@ class SupabaseService {
 
     _claims.insert(0, newClaim);
 
-    // Mettre à jour l'historique
+    // Mettre à jour l'historique (Justifiée si justificatif joint)
     final hIdx = _history.indexWhere((h) => h.attendanceId == attendanceId);
     if (hIdx != -1) {
       final old = _history[hIdx];
@@ -1680,14 +1875,28 @@ class SupabaseService {
         startTime: old.startTime,
         endTime: old.endTime,
         room: old.room,
-        status: old.status,
+        status: (proofUrl != null && proofUrl.isNotEmpty) ? 'EXCUSED' : old.status,
         declaredBy: old.declaredBy,
         teacherValidated: old.teacherValidated,
-        notes: old.notes,
+        notes: '$reason [Justificatif joint]',
         hasClaim: true,
         claimId: newClaim.id,
         claimStatus: 'PENDING_TEACHER',
       );
+    }
+
+    // Notifier l'enseignant dans Supabase
+    final client = SupabaseConfig.client;
+    if (client != null) {
+      try {
+        final String? uid = client.auth.currentUser?.id ?? currentUser?.supabaseUid;
+        if (uid != null && uid.isNotEmpty && proofUrl != null && proofUrl.isNotEmpty) {
+          await client.from('attendances').update({
+            'status': 'excused',
+            'justification_url': proofUrl,
+          }).eq('student_id', uid).eq('status', 'absent');
+        }
+      } catch (_) {}
     }
 
     _auditLogs.insert(
@@ -1812,28 +2021,52 @@ class SupabaseService {
   // ================= 5. NOTIFICATIONS TEMPS RÉEL =================
   Future<List<NotificationModel>> getNotifications(int userId) async {
     final client = SupabaseConfig.client;
-    final currentAuthUser = client?.auth.currentUser;
-    if (client != null && currentAuthUser != null) {
+    final String? uid = client?.auth.currentUser?.id ?? currentUser?.supabaseUid;
+    if (client != null && uid != null && uid.isNotEmpty) {
       try {
-        final res = await client
+        final rows = await client
             .from('notifications')
             .select()
-            .eq('user_id', currentAuthUser.id)
-            .order('created_at', ascending: false);
-
-        if (res.isNotEmpty) {
-          return res.map((r) => NotificationModel.fromJson(r)).toList();
+            .eq('user_id', uid)
+            .order('created_at', ascending: false)
+            .limit(30);
+        if (rows.isNotEmpty) {
+          return rows.map((r) => NotificationModel.fromJson(r)).toList();
         }
-        // Pour un nouvel utilisateur réel connecté : aucune fausse notification !
-        return [];
+        // Fallback : si la table notifications est vide (ex: RLS), générer depuis les émargements récents de l'enseignant
+        if (currentUser?.isTeacher == true) {
+          final attRows = await client
+              .from('attendances')
+              .select('id, status, recorded_at, profiles(first_name, last_name, email), sessions!inner(teacher_id, subjects(name))')
+              .eq('sessions.teacher_id', uid)
+              .order('recorded_at', ascending: false)
+              .limit(20);
+          if (attRows.isNotEmpty) {
+            return attRows.map((a) {
+              final p = a['profiles'] as Map<String, dynamic>? ?? {};
+              final s = a['sessions'] as Map<String, dynamic>? ?? {};
+              final subj = s['subjects'] as Map<String, dynamic>? ?? {};
+              final sName = '${p['first_name'] ?? ''} ${p['last_name'] ?? ''}'.trim();
+              final display = sName.isNotEmpty ? sName : (p['email'] as String? ?? 'Étudiant');
+              final st = (a['status'] as String? ?? 'present').toUpperCase();
+              return NotificationModel(
+                id: a['id'].toString(),
+                userId: uid,
+                title: 'Émargement étudiant',
+                message: '$display : $st pour ${subj['name'] ?? "la séance"}.',
+                type: 'CHECKIN',
+                read: false,
+                createdAt: DateTime.tryParse(a['recorded_at'] as String? ?? '') ?? DateTime.now(),
+              );
+            }).toList();
+          }
+        }
       } catch (e) {
         debugPrint('Erreur chargement notifications Supabase: $e');
-        return [];
       }
     }
-    // Si c'est un utilisateur réel (non l'ancien mock Hajer) : liste vide
     if (currentUser != null && currentUser!.email != 'hajer.bahri@etudiant.edu') {
-      return [];
+      return _notifications.where((n) => n.userId == 'TEACHER' || n.userId == 'ALL_STUDENTS').toList();
     }
     return _notifications;
   }
@@ -2086,5 +2319,122 @@ class SupabaseService {
       }
     }
     return _users.where((u) => u.role == role).toList();
+  }
+
+  /// Supprime le compte de l'utilisateur connecté
+  Future<void> deleteCurrentAccount() async {
+    final client = SupabaseConfig.client;
+    final authUser = client?.auth.currentUser;
+    if (client != null && authUser != null) {
+      try {
+        await client.from('profiles').delete().eq('id', authUser.id);
+      } catch (e) {
+        debugPrint('Erreur suppression profil Supabase: $e');
+      }
+      try {
+        await client.auth.signOut();
+      } catch (_) {}
+    }
+
+    if (currentUser != null) {
+      _users.removeWhere((u) => u.email.toLowerCase() == currentUser!.email.toLowerCase());
+      currentUser = null;
+    }
+  }
+
+  /// Directeur : Ajouter une séance au planning
+  Future<void> addDirectorSession({
+    required String courseName,
+    required String teacherName,
+    required String className,
+    required String room,
+    required String sessionDate,
+    required String startTime,
+    required String endTime,
+  }) async {
+    final dt = DateTime.tryParse(sessionDate) ?? DateTime.now();
+    final newId = DateTime.now().millisecondsSinceEpoch;
+    final newSession = SessionModel(
+      id: newId,
+      courseId: courseName.hashCode,
+      courseName: courseName,
+      courseCode: courseName.length >= 4 ? courseName.substring(0, 4).toUpperCase() : courseName.toUpperCase(),
+      courseColor: '#4F46E5',
+      teacherId: teacherName.hashCode,
+      teacherName: teacherName,
+      classGroupId: className.hashCode,
+      className: className,
+      room: room,
+      dayOfWeek: dt.weekday,
+      startTime: startTime,
+      endTime: endTime,
+      sessionDate: sessionDate,
+      status: 'SCHEDULED',
+      isValidated: false,
+      sessionCode: 'KLS-${newId % 1000}',
+      presentCount: 0,
+      totalStudents: 6,
+    );
+    _sessions.insert(0, newSession);
+    _loadedSessionsById[newId] = newSession;
+  }
+
+  /// Directeur : Modifier une séance du planning
+  Future<void> updateDirectorSession({
+    required SessionModel oldSession,
+    required String courseName,
+    required String room,
+    required String startTime,
+    required String endTime,
+  }) async {
+    final updated = SessionModel(
+      id: oldSession.id,
+      courseId: oldSession.courseId,
+      courseName: courseName,
+      courseCode: oldSession.courseCode,
+      courseColor: oldSession.courseColor,
+      teacherId: oldSession.teacherId,
+      teacherName: oldSession.teacherName,
+      classGroupId: oldSession.classGroupId,
+      className: oldSession.className,
+      room: room,
+      dayOfWeek: oldSession.dayOfWeek,
+      startTime: startTime,
+      endTime: endTime,
+      sessionDate: oldSession.sessionDate,
+      status: oldSession.status,
+      isValidated: oldSession.isValidated,
+      sessionCode: oldSession.sessionCode,
+      presentCount: oldSession.presentCount,
+      totalStudents: oldSession.totalStudents,
+    );
+    _loadedSessionsById[oldSession.id] = updated;
+    final idx = _sessions.indexWhere((s) => s.id == oldSession.id);
+    if (idx != -1) _sessions[idx] = updated;
+
+    final client = SupabaseConfig.client;
+    final sessionUuid = _sessionUuidByHash[oldSession.id];
+    if (client != null && sessionUuid != null) {
+      try {
+        await client.from('sessions').update({
+          'room': room,
+          'start_time': '${oldSession.sessionDate}T$startTime:00+00:00',
+          'end_time': '${oldSession.sessionDate}T$endTime:00+00:00',
+        }).eq('id', sessionUuid);
+      } catch (_) {}
+    }
+  }
+
+  /// Directeur : Supprimer une séance du planning
+  Future<void> deleteDirectorSession(int sessionId) async {
+    _loadedSessionsById.remove(sessionId);
+    _sessions.removeWhere((s) => s.id == sessionId);
+    final client = SupabaseConfig.client;
+    final sessionUuid = _sessionUuidByHash[sessionId];
+    if (client != null && sessionUuid != null) {
+      try {
+        await client.from('sessions').delete().eq('id', sessionUuid);
+      } catch (_) {}
+    }
   }
 }

@@ -83,9 +83,9 @@ class SessionModel {
   bool get isClosed => isValidated || isCompleted;
 
   // ─── Fenêtre temporelle d'émargement ──────────────────────────────────────
-  // Paramètres configurables (correspondant à institution_settings de Supabase) :
-  static const int _minutesBeforeCheckin = 15;  // Fenêtre pré-séance (absence préventive)
-  static const int _minutesAfterStart   = 30;   // Durée après le début pour pointer présent
+  // Paramètres configurables (correspondant à institution_settings / Règles Directeur) :
+  static int minutesBeforeCheckin = 15;  // Fenêtre pré-séance (absence préventive)
+  static int minutesAfterStart   = 30;   // Durée après le début pour pointer présent
 
   /// DateTime de début réel de la séance (date + heure)
   DateTime get _sessionStart {
@@ -101,7 +101,7 @@ class SessionModel {
     if (isClosed || isInProgress) return false;
     final now = DateTime.now();
     final windowStart = _sessionStart.subtract(
-        const Duration(minutes: _minutesBeforeCheckin));
+        Duration(minutes: minutesBeforeCheckin));
     return now.isAfter(windowStart) && now.isBefore(_sessionStart);
   }
 
@@ -112,7 +112,7 @@ class SessionModel {
     if (isInProgress) return true;
     final now = DateTime.now();
     final checkinDeadline = _sessionStart.add(
-        const Duration(minutes: _minutesAfterStart));
+        Duration(minutes: minutesAfterStart));
     return now.isAfter(_sessionStart) && now.isBefore(checkinDeadline);
   }
 
@@ -126,9 +126,9 @@ class SessionModel {
     if (isInProgress) { return 'Séance en cours • Émargement ouvert'; }
     final now = DateTime.now();
     final windowStart = _sessionStart.subtract(
-        const Duration(minutes: _minutesBeforeCheckin));
+        Duration(minutes: minutesBeforeCheckin));
     final checkinDeadline = _sessionStart.add(
-        const Duration(minutes: _minutesAfterStart));
+        Duration(minutes: minutesAfterStart));
     if (now.isBefore(windowStart)) {
       final diff = windowStart.difference(now);
       final h = diff.inHours;

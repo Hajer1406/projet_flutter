@@ -56,6 +56,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void _showRegisterDialog() {
     final regEmailCtrl = TextEditingController();
     final regPwdCtrl = TextEditingController();
+    final regConfirmPwdCtrl = TextEditingController();
     final regNameCtrl = TextEditingController();
     final regPhoneCtrl = TextEditingController();
     String regRole = 'student';
@@ -98,8 +99,8 @@ class _LoginScreenState extends State<LoginScreen> {
       ],
     };
 
-    String regDept = 'Technologies de l\'Informatique (TI)';
-    String regClass = 'DSI 31';
+    String? regDept;
+    String? regClass;
     String regSubGroup = 'Grp A';
 
     showDialog(
@@ -156,6 +157,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 DropdownButtonFormField<String>(
                   value: regDept,
                   isExpanded: true,
+                  hint: const Text('Sélectionner un département', style: TextStyle(fontSize: 13)),
                   decoration: InputDecoration(
                     labelText: 'Département (ISET Nabeul)',
                     prefixIcon: const Icon(Icons.account_balance_outlined, size: 20),
@@ -171,11 +173,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     if (val != null) {
                       setDialogState(() {
                         regDept = val;
-                        // Met à jour la classe par défaut du département sélectionné
-                        final availableClasses = isetDepartmentsAndClasses[val] ?? [];
-                        if (availableClasses.isNotEmpty) {
-                          regClass = availableClasses.first;
-                        }
+                        regClass = null;
                       });
                     }
                   },
@@ -185,16 +183,17 @@ class _LoginScreenState extends State<LoginScreen> {
                 // Sélection de la Classe / Groupe (dynamique selon le département)
                 if (regRole == 'student') ...[
                   DropdownButtonFormField<String>(
-                    value: (isetDepartmentsAndClasses[regDept]?.contains(regClass) == true)
+                    value: (regDept != null && isetDepartmentsAndClasses[regDept]?.contains(regClass) == true)
                         ? regClass
-                        : (isetDepartmentsAndClasses[regDept]?.first ?? 'TI 11'),
+                        : null,
                     isExpanded: true,
+                    hint: const Text('Sélectionner une classe', style: TextStyle(fontSize: 13)),
                     decoration: InputDecoration(
                       labelText: 'Classe / Groupe',
                       prefixIcon: const Icon(Icons.groups_outlined, size: 20),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
                     ),
-                    items: (isetDepartmentsAndClasses[regDept] ?? []).map((c) {
+                    items: (regDept != null ? (isetDepartmentsAndClasses[regDept] ?? []) : <String>[]).map((c) {
                       return DropdownMenuItem(
                         value: c,
                         child: Text(c, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
@@ -230,6 +229,16 @@ class _LoginScreenState extends State<LoginScreen> {
                   decoration: InputDecoration(
                     labelText: 'Mot de passe (min 6 caractères)',
                     prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: regConfirmPwdCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: 'Confirmer le mot de passe',
+                    prefixIcon: const Icon(Icons.lock_rounded, size: 20),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
                   ),
                 ),
@@ -272,8 +281,20 @@ class _LoginScreenState extends State<LoginScreen> {
                   _showError('Veuillez remplir votre nom, e-mail et mot de passe.');
                   return;
                 }
+                if (regDept == null) {
+                  _showError('Veuillez sélectionner votre département.');
+                  return;
+                }
+                if (regRole == 'student' && regClass == null) {
+                  _showError('Veuillez sélectionner votre classe.');
+                  return;
+                }
                 if (regPwdCtrl.text.trim().length < 6) {
                   _showError('Le mot de passe doit comporter au moins 6 caractères.');
+                  return;
+                }
+                if (regPwdCtrl.text.trim() != regConfirmPwdCtrl.text.trim()) {
+                  _showError('Les deux mots de passe ne correspondent pas.');
                   return;
                 }
                 Navigator.pop(ctx);
